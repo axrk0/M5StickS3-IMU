@@ -1,0 +1,138 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>StickS3 IMU 3D</title>
+<style>
+  body { margin:0; background:#111; color:#eee; font-family:sans-serif; overflow:hidden }
+  #ui { position:absolute; top:10px; left:10px; z-index:1 }
+  button { padding:8px 14px; margin-right:6px; font-size:14px }
+  #vals { margin-top:8px; font-family:monospace }
+</style>
+<script type="importmap">
+{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js" } }
+</script>
+</head>
+<body>
+<div id="ui">
+  <button id="connect">Connect</button>
+  <button id="zero">Zero yaw</button>
+  <div id="vals">not connected</div>
+</div>
+
+<script type="module">
+import * as THREE from 'three';
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(45, innerWidth / innerHeight, 0.1, 100);
+camera.position.set(4, 3, 5);
+camera.lookAt(0, 0, 0);
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(innerWidth, innerHeight);
+document.body.appendChild(renderer.domElement);
+
+scene.add(new THREE.AmbientLight(0xffffff, 0.5));
+const sun = new THREE.DirectionalLight(0xffffff, 1);
+sun.position.set(3, 5, 4);
+scene.add(sun);
+const grid = new THREE.GridHelper(10, 10, 0x444444, 0x222222);
+grid.position.y = -1.5;
+scene.add(grid);
+
+// Device frame is Z-up; three.js is Y-up -> rotate the "world" container
+const world = new THREE.Group();
+world.rotation.x = -Math.PI / 2;
+scene.add(world);
+
+const stick = new THREE.Group();
+world.add(stick);
+
+// Box: x = width, y = length, z = thickness
+// face order: +x, -x, +y, -y, +z, -z
+const c = (hex) => new THREE.MeshStandardMaterial({ color: hex });
+const body = new THREE.Mesh(
+  new THREE.BoxGeometry(1.0, 2.2, 0.6),
+  [c(0xff7a00), c(0xff7a00), c(0xffd000), c(0x884400), c(0x2266ff), c(0x333333)]
+);
+stick.add(body);
+const MODE = 'linear';                  // 'raw' (with gravity) or 'linear' (gravity removed)
+const SCALE = MODE === 'raw' ? 1.5 : 3.0;
+const AX = 1, AY = 1, AZ = 1;        // flip to -1 if an axis points the wrong way
+
+const AXES = [
+  { dir: new THREE.Vector3(1, 0, 0), color: 0xff4444 },  // X red
+  { dir: new THREE.Vector3(0, 1, 0), color: 0x44ff44 },  // Y green
+  { dir: new THREE.Vector3(0, 0, 1), color: 0x4488ff },  // Z blue
+];
+const axisArrows = AXES.map(({ dir, color }) => {
+  const a = new THREE.ArrowHelper(dir, new THREE.Vector3(), 1, color);
+  a.line.material.depthTest = false;
+  a.cone.material.depthTest = false;
+  a.renderOrder = 10;
+  stick.add(a);
+  return a;
+});
+
+function setAxisArrow(i, value) {
+  const arrow = axisArrows[i];
+  const len = Math.abs(value) * SCALE;
+  if (len < 0.03) { arrow.visible = false; return; }
+  arrow.visible = true;
+  arrow.setDirection(AXES[i].dir.clone().multiplyScalar(Math.sign(value)));
+  arrow.setLength(len, Math.min(0.25, len * 0.4), Math.min(0.15, len * 0.25));
+}
+
+let roll = 0, pitch = 0, yaw = 0, yaw0 = 0;
+let ax = 0, ay = 0, az = 0, lx = 0, ly = 0, lz = 0;
+const vals = document.getElementById('vals');
+
+document.getElementById('connect').onclick = async () => {
+  if (!('serial' in navigator)) { alert('Use Chrome or Edge (Web Serial)'); return; }
+  const port = await navigator.serial.requestPort();
+  await port.open({ baudRate: 115200 });
+  const reader = port.readable.pipeThrough(new TextDecoderStream()).getReader();
+  let buf = '';
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buf += value;
+    const lines = buf.split('\n');
+    buf = lines.pop();
+    for (const line of lines) {
+        const p = line.trim().split(',').map(Number);
+      if (p.length === 9 && p.every(Number.isFinite)) {
+        [roll, pitch, yaw, ax, ay, az, lx, ly, lz] = p;
+      }
+    }
+  }
+};
+
+document.getElementById('zero').onclick = () => { yaw0 = yaw; };
+
+const D = Math.PI / 180;
+function animate() {
+  requestAnimationFrame(animate);
+  const SR = 1, SP = 1, SY = 1;   // set each to 1 or -1
+  const YAW_OFFSET = Math.PI;   // 180°
+stick.rotation.set(SR * roll * D, SP * pitch * D, SY * (yaw - yaw0) * D + YAW_OFFSET, 'ZYX');
+    const [x, y, z] = MODE === 'raw' ? [ax, ay, az] : [lx, ly, lz];
+  setAxisArrow(0, AX * x);
+  setAxisArrow(1, AY * y);
+  setAxisArrow(2, AZ * z);
+  vals.innerHTML =
+    `roll ${roll.toFixed(1)}  pitch ${pitch.toFixed(1)}  yaw ${(yaw - yaw0).toFixed(1)}<br>` +
+    `<span style="color:#bbb">accel  x ${ax.toFixed(2)}  y ${ay.toFixed(2)}  z ${az.toFixed(2)} g</span><br>` +
+    `<span style="color:#f3c">linear x ${lx.toFixed(2)}  y ${ly.toFixed(2)}  z ${lz.toFixed(2)} g</span>`;
+  renderer.render(scene, camera);
+}
+animate();
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+</script>
+</body>
+</html>
